@@ -122,7 +122,7 @@ def elevate_to_trusted_installer() -> None:
         sys.exit(0)
 
 
-def _is_user_sid_equals(target_sid: "_win32typing.PySID") -> bool:
+def _is_user_sid_equals(target_sid: _win32typing.PySID) -> bool:
     """
     Check if user SID of current process equals to target SID.
 
@@ -299,7 +299,7 @@ def _get_service_process_pid(service_name: str) -> int:
         win32service.CloseServiceHandle(scm_handle)
 
 
-def _get_current_token_groups() -> list[tuple["_win32typing.PySID", int]] | None:
+def _get_current_token_groups() -> list[tuple[_win32typing.PySID, int]] | None:
     """
     Retrieve the group SIDs and their attributes from the current process token.
 
@@ -319,7 +319,7 @@ def _get_current_token_groups() -> list[tuple["_win32typing.PySID", int]] | None
 
 
 def _is_sid_enabled_in_groups(
-    groups: list[tuple["_win32typing.PySID", int]], sid_to_check: "_win32typing.PySID"
+    groups: list[tuple[_win32typing.PySID, int]], sid_to_check: _win32typing.PySID
 ) -> bool:
     """
     Check if the specified SID is present and enabled in the token groups.
