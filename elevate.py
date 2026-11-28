@@ -1,5 +1,6 @@
 import ctypes
 import ctypes.wintypes
+import os
 import sys
 import time
 from collections.abc import Iterator
@@ -37,15 +38,16 @@ def elevate_to_admin(*, windows_terminal: bool) -> None:
     if is_admin():
         return
 
+    cwd = os.getcwd()
+    args = [os.path.abspath(sys.argv[0]), *sys.argv[1:]]
     if windows_terminal:
         app = "wt.exe"
-        args = [sys.executable] + sys.argv
+        args = ["--startingDirectory", os.path.join(cwd, "."), sys.executable, *args]
     else:
         app = sys.executable
-        args = sys.argv
 
     params = " ".join([f'"{arg}"' for arg in args])
-    win32api.ShellExecute(0, "runas", app, params, "", win32con.SW_SHOWNORMAL)
+    win32api.ShellExecute(0, "runas", app, params, cwd, win32con.SW_SHOWNORMAL)
     sys.exit(0)
 
 
