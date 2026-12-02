@@ -320,9 +320,7 @@ def _get_current_token_groups() -> list[tuple[_win32typing.PySID, int]] | None:
         return None
 
 
-def _is_sid_enabled_in_groups(
-    groups: list[tuple[_win32typing.PySID, int]], sid_to_check: _win32typing.PySID
-) -> bool:
+def _is_sid_enabled_in_groups(groups: list[tuple[_win32typing.PySID, int]], sid_to_check: _win32typing.PySID) -> bool:
     """
     Check if the specified SID is present and enabled in the token groups.
 
