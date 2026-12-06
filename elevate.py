@@ -1,3 +1,5 @@
+"""Checking for administrator, SYSTEM or TrustedInstaller rights, and restarting the script with them."""
+
 import ctypes
 import ctypes.wintypes
 import os
@@ -15,158 +17,6 @@ import win32api
 import win32con
 import win32security
 import win32service
-
-
-def is_admin() -> bool:
-    """
-    Check if the current process is running with administrator privileges.
-
-    Returns:
-        bool: True if running as administrator, False otherwise
-    """
-    return bool(ctypes.windll.shell32.IsUserAnAdmin())
-
-
-def elevate_to_admin(*, windows_terminal: bool) -> None:
-    """
-    Attempt to elevate the current process to run with administrator privileges.
-    Will trigger UAC prompt if not already elevated. Exits current process on success.
-
-    Args:
-        windows_terminal: Whether to elevate to Windows Terminal app or not.
-    """
-    if is_admin():
-        return
-
-    cwd = os.getcwd()
-    args = [os.path.abspath(sys.argv[0]), *sys.argv[1:]]
-    if windows_terminal:
-        app = "wt.exe"
-        args = ["--startingDirectory", os.path.join(cwd, "."), sys.executable, *args]
-    else:
-        app = sys.executable
-
-    params = " ".join([f'"{arg}"' for arg in args])
-    win32api.ShellExecute(0, "runas", app, params, cwd, win32con.SW_SHOWNORMAL)
-    sys.exit(0)
-
-
-def is_system() -> bool:
-    """
-    Check if the current process is running with SYSTEM privileges.
-
-    Returns:
-        bool: True if running as SYSTEM, False otherwise.
-    """
-    try:
-        system_sid = win32security.CreateWellKnownSid(win32security.WinLocalSystemSid)
-        return _is_user_sid_equals(system_sid)
-    except pywintypes.error as e:
-        print(f"Unable to check if process is run as SYSTEM: {e}", file=sys.stderr)
-        return False
-
-
-def elevate_to_system() -> None:
-    """
-    Attempt to elevate the current process to run with SYSTEM privileges.
-    Will trigger UAC prompt if not already elevated. Exits current process on success.
-    """
-    if is_system():
-        return
-
-    elevate_to_admin(windows_terminal=False)
-
-    try:
-        winlogon_pid = _get_pid_by_process_name("winlogon.exe")
-        h_duplicate_token = _duplicate_token_from_pid(winlogon_pid)
-        _start_process_with_user_token(h_duplicate_token, sys.executable, sys.argv)
-    finally:
-        sys.exit(0)
-
-
-def is_trusted_installer() -> bool:
-    """
-    Check if current process has TrustedInstaller permissions by verifying group membership.
-
-    Returns:
-        bool: True if current process has TrustedInstaller permissions.
-    """
-    try:
-        trusted_installer_sid = win32security.ConvertStringSidToSid(
-            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
-        )
-
-        token_groups = _get_current_token_groups()
-        if token_groups is None:
-            return False
-
-        return _is_sid_enabled_in_groups(token_groups, trusted_installer_sid)
-    except pywintypes.error as e:
-        print(f"Unable to check if process is run as TrustedInstaller: {e}", file=sys.stderr)
-        return False
-
-
-def elevate_to_trusted_installer() -> None:
-    """
-    Attempt to elevate the current process to run with TrustedInstaller privileges.
-    Will trigger UAC prompt if not already elevated. Exits current process on success.
-    """
-    if is_trusted_installer():
-        return
-
-    elevate_to_system()
-
-    try:
-        trusted_installer_pid = _get_service_process_pid("TrustedInstaller")
-        h_duplicate_token = _duplicate_token_from_pid(trusted_installer_pid)
-        _start_process_with_user_token(h_duplicate_token, sys.executable, sys.argv)
-    finally:
-        sys.exit(0)
-
-
-def _is_user_sid_equals(target_sid: _win32typing.PySID) -> bool:
-    """
-    Check if user SID of current process equals to target SID.
-
-    Args:
-        target_sid: SID to check against.
-
-    Returns:
-        True if equals, False othewise.
-    """
-    try:
-        h_process = win32api.GetCurrentProcess()
-        h_token = win32security.OpenProcessToken(h_process, win32con.TOKEN_QUERY)
-        token_info = win32security.GetTokenInformation(h_token, win32security.TokenUser)
-        user_sid: _win32typing.PySID = token_info[0]
-        return user_sid == target_sid
-    except pywintypes.error as e:
-        print(f"Unable get user SID: {e}", file=sys.stderr)
-        return False
-
-
-def _duplicate_token_from_pid(pid: int) -> int:
-    """
-    Duplicate user token from process with given PID.
-
-    Returns:
-        Duplicated user token handle.
-
-    Raises:
-        pywintypes.error: If the process or its token cannot be opened or duplicated.
-    """
-    print(f"Attempting to duplicate token of PID {pid}")
-
-    # PyHANDLE objects close themselves when garbage-collected, so no manual cleanup is needed.
-    h_process = win32api.OpenProcess(win32con.PROCESS_QUERY_INFORMATION, False, pid)
-    h_token = win32security.OpenProcessToken(h_process, win32con.TOKEN_DUPLICATE | win32con.TOKEN_QUERY)
-    return win32security.DuplicateTokenEx(
-        h_token,
-        win32security.SecurityImpersonation,
-        win32con.TOKEN_ALL_ACCESS,
-        win32security.TokenPrimary,
-        None,
-    )
 
 
 class _StartupInfoW(ctypes.Structure):
@@ -201,15 +51,115 @@ class _ProcessInformation(ctypes.Structure):
     ]
 
 
-def _start_process_with_user_token(user_token: int, executable: str, args: list[str]) -> None:
+def is_admin() -> bool:
+    """Return whether this process has administrator rights."""
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+def _find_current_token_groups() -> list[tuple[_win32typing.PySID, int]] | None:
+    """Return the group SIDs of the token of this process with their attributes, or None on an error."""
+    try:
+        process_handle = win32api.GetCurrentProcess()
+        token_handle = win32security.OpenProcessToken(process_handle, win32con.TOKEN_QUERY)
+        return cast(
+            list[tuple["_win32typing.PySID", int]],
+            win32security.GetTokenInformation(token_handle, win32security.TokenGroups),
+        )
+    except pywintypes.error as e:
+        print(f"Error retrieving token groups: {e}", file=sys.stderr)
+        return None
+
+
+def _is_sid_enabled_in_groups(groups: list[tuple[_win32typing.PySID, int]], sid_to_check: _win32typing.PySID) -> bool:
+    for group in groups:
+        group_sid, attributes = group
+        if group_sid == sid_to_check and (
+            attributes & win32security.SE_GROUP_ENABLED and not attributes & win32security.SE_GROUP_USE_FOR_DENY_ONLY
+        ):
+            return True
+    return False
+
+
+def is_trusted_installer() -> bool:
+    """Return whether this process has TrustedInstaller rights."""
+    try:
+        trusted_installer_sid = win32security.ConvertStringSidToSid(
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+        )
+
+        token_groups = _find_current_token_groups()
+        if token_groups is None:
+            return False
+
+        return _is_sid_enabled_in_groups(token_groups, trusted_installer_sid)
+    except pywintypes.error as e:
+        print(f"Unable to check if process is run as TrustedInstaller: {e}", file=sys.stderr)
+        return False
+
+
+def _is_user_sid(target_sid: _win32typing.PySID) -> bool:
+    try:
+        h_process = win32api.GetCurrentProcess()
+        h_token = win32security.OpenProcessToken(h_process, win32con.TOKEN_QUERY)
+        token_info = win32security.GetTokenInformation(h_token, win32security.TokenUser)
+        user_sid: _win32typing.PySID = token_info[0]
+        return user_sid == target_sid
+    except pywintypes.error as e:
+        print(f"Unable get user SID: {e}", file=sys.stderr)
+        return False
+
+
+def is_system() -> bool:
+    """Return whether this process runs as SYSTEM."""
+    try:
+        system_sid = win32security.CreateWellKnownSid(win32security.WinLocalSystemSid)
+        return _is_user_sid(system_sid)
+    except pywintypes.error as e:
+        print(f"Unable to check if process is run as SYSTEM: {e}", file=sys.stderr)
+        return False
+
+
+def elevate_to_admin(*, windows_terminal: bool) -> None:
     """
-    Starts a new process using the specified user token, impersonating user.
+    Restart this script with administrator rights through the UAC prompt and exit, unless it has them.
 
     Args:
-        user_token: The handle to the user token obtained from another process.
-        executable: The path to the executable file to run.
-        args: A list of command-line arguments to pass to the executable.
+        windows_terminal: Restart it in Windows Terminal.
     """
+    if is_admin():
+        return
+
+    cwd = os.getcwd()
+    args = [os.path.abspath(sys.argv[0]), *sys.argv[1:]]
+    if windows_terminal:
+        app = "wt.exe"
+        args = ["--startingDirectory", os.path.join(cwd, "."), sys.executable, *args]
+    else:
+        app = sys.executable
+
+    params = " ".join([f'"{arg}"' for arg in args])
+    win32api.ShellExecute(0, "runas", app, params, cwd, win32con.SW_SHOWNORMAL)
+    sys.exit(0)
+
+
+def _duplicate_token_from_pid(pid: int) -> int:
+    """Return a primary token duplicated from the token of the process."""
+    print(f"Attempting to duplicate token of PID {pid}")
+
+    # PyHANDLE objects close themselves when garbage-collected
+    h_process = win32api.OpenProcess(win32con.PROCESS_QUERY_INFORMATION, False, pid)
+    h_token = win32security.OpenProcessToken(h_process, win32con.TOKEN_DUPLICATE | win32con.TOKEN_QUERY)
+    return win32security.DuplicateTokenEx(
+        h_token,
+        win32security.SecurityImpersonation,
+        win32con.TOKEN_ALL_ACCESS,
+        win32security.TokenPrimary,
+        None,
+    )
+
+
+def _start_process_with_user_token(user_token: int, executable: str, args: list[str]) -> None:
+    """Start the program with the arguments under the token, in a new console."""
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     create_process_with_token = advapi32.CreateProcessWithTokenW
     create_process_with_token.argtypes = [
@@ -236,13 +186,13 @@ def _start_process_with_user_token(user_token: int, executable: str, args: list[
 
     try:
         if not create_process_with_token(
-            int(user_token),  # User token
-            LOGON_WITH_PROFILE,  # Logon flags
-            None,  # Application name
-            command_line,  # Command line
-            win32con.CREATE_NEW_CONSOLE | win32con.NORMAL_PRIORITY_CLASS,  # Creation flags
-            None,  # Environment
-            None,  # Current directory
+            int(user_token),
+            LOGON_WITH_PROFILE,
+            None,
+            command_line,
+            win32con.CREATE_NEW_CONSOLE | win32con.NORMAL_PRIORITY_CLASS,
+            None,
+            None,
             ctypes.byref(startup_info),
             ctypes.byref(process_info),
         ):
@@ -257,17 +207,42 @@ def _start_process_with_user_token(user_token: int, executable: str, args: list[
             win32api.CloseHandle(process_info.hThread)
 
 
+def _iter_processes(name: str) -> Iterator[psutil.Process]:
+    # process_iter() with attrs skips vanished processes and sets inaccessible attrs to None
+    for proc in psutil.process_iter(["name"]):
+        if proc.info["name"] == name:
+            yield proc
+
+
+def _get_pid(name: str) -> int:
+    """
+    Return the PID of a process with the name.
+
+    Raises:
+        psutil.NoSuchProcess: No process has the name.
+    """
+    for proc in _iter_processes(name):
+        return proc.pid
+    raise psutil.NoSuchProcess(0, name, msg="Unable to find process")
+
+
+def elevate_to_system() -> None:
+    """Restart this script as SYSTEM, with the token of winlogon.exe, and exit, unless it runs as SYSTEM."""
+    if is_system():
+        return
+
+    elevate_to_admin(windows_terminal=False)
+
+    try:
+        winlogon_pid = _get_pid("winlogon.exe")
+        h_duplicate_token = _duplicate_token_from_pid(winlogon_pid)
+        _start_process_with_user_token(h_duplicate_token, sys.executable, sys.argv)
+    finally:
+        sys.exit(0)
+
+
 def _get_service_process_pid(service_name: str) -> int:
-    """
-    Get PID of the process associated with the service.
-    It starts the service if it's not currently running.
-
-    Args:
-        service_name: Name of the service.
-
-    Returns:
-        PID of the process associated with the service.
-    """
+    """Return the PID of the process of the service, starting the service if it is stopped."""
     scm_handle = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
     if not scm_handle:
         raise RuntimeError("Failed to open service manager")
@@ -285,7 +260,6 @@ def _get_service_process_pid(service_name: str) -> int:
             if status["CurrentState"] != win32service.SERVICE_RUNNING:
                 win32service.StartService(service_handle, None)
 
-                # Wait for service to start (max 10 seconds)
                 for _ in range(10):
                     time.sleep(1)
                     status = cast(dict[str, int], win32service.QueryServiceStatusEx(service_handle))
@@ -301,66 +275,19 @@ def _get_service_process_pid(service_name: str) -> int:
         win32service.CloseServiceHandle(scm_handle)
 
 
-def _get_current_token_groups() -> list[tuple[_win32typing.PySID, int]] | None:
+def elevate_to_trusted_installer() -> None:
     """
-    Retrieve the group SIDs and their attributes from the current process token.
+    Restart this script with TrustedInstaller rights, with the token of the TrustedInstaller service, and exit,
+    unless it has them.
+    """
+    if is_trusted_installer():
+        return
 
-    Returns:
-        A list of tuples (group_sid, attributes) on success, None on failure.
-    """
+    elevate_to_system()
+
     try:
-        process_handle = win32api.GetCurrentProcess()
-        token_handle = win32security.OpenProcessToken(process_handle, win32con.TOKEN_QUERY)
-        return cast(
-            list[tuple["_win32typing.PySID", int]],
-            win32security.GetTokenInformation(token_handle, win32security.TokenGroups),
-        )
-    except pywintypes.error as e:
-        print(f"Error retrieving token groups: {e}", file=sys.stderr)
-        return None
-
-
-def _is_sid_enabled_in_groups(groups: list[tuple[_win32typing.PySID, int]], sid_to_check: _win32typing.PySID) -> bool:
-    """
-    Check if the specified SID is present and enabled in the token groups.
-
-    Args:
-        groups: List of groups to check against tuples of (group_sid, attributes).
-        sid_to_check: pywin32.PySID instance to search in group SIDs.
-
-    Returns:
-        True if found with SE_GROUP_ENABLED and not SE_GROUP_USE_FOR_DENY_ONLY.
-    """
-    for group in groups:
-        group_sid, attributes = group
-        # Check if the group is enabled and not deny-only
-        if group_sid == sid_to_check and (
-            attributes & win32security.SE_GROUP_ENABLED and not attributes & win32security.SE_GROUP_USE_FOR_DENY_ONLY
-        ):
-            return True
-    return False
-
-
-def _iter_processes_by_name(name: str) -> Iterator[psutil.Process]:
-    # process_iter() with attrs skips vanished processes and sets inaccessible attrs to None
-    for proc in psutil.process_iter(["name"]):
-        if proc.info["name"] == name:
-            yield proc
-
-
-def _get_pid_by_process_name(name: str) -> int:
-    """
-    Get PID of the first process with the given name.
-
-    Args:
-        name: Process executable name to match.
-
-    Returns:
-        PID of the process.
-
-    Raises:
-        psutil.NoSuchProcess: If no matching process found.
-    """
-    for proc in _iter_processes_by_name(name):
-        return proc.pid
-    raise psutil.NoSuchProcess(0, name, msg="Unable to find process")
+        trusted_installer_pid = _get_service_process_pid("TrustedInstaller")
+        h_duplicate_token = _duplicate_token_from_pid(trusted_installer_pid)
+        _start_process_with_user_token(h_duplicate_token, sys.executable, sys.argv)
+    finally:
+        sys.exit(0)
