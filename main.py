@@ -1,4 +1,4 @@
-#! /usr/bin/env uv run
+"""Example: restart this script with TrustedInstaller rights."""
 
 import elevate
 
