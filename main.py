@@ -4,7 +4,7 @@ import elevate
 
 
 def main() -> None:
-    elevate.elevate_to_trusted_installer()
+    elevate.to_trusted_installer()
 
     # Write your code below ...
 

@@ -119,7 +119,7 @@ def is_system() -> bool:
         return False
 
 
-def elevate_to_admin(*, windows_terminal: bool) -> None:
+def to_admin(*, windows_terminal: bool) -> None:
     """
     Restart this script with administrator rights through the UAC prompt and exit, unless it has them.
 
@@ -226,12 +226,12 @@ def _get_pid(name: str) -> int:
     raise psutil.NoSuchProcess(0, name, msg="Unable to find process")
 
 
-def elevate_to_system() -> None:
+def to_system() -> None:
     """Restart this script as SYSTEM, with the token of winlogon.exe, and exit, unless it runs as SYSTEM."""
     if is_system():
         return
 
-    elevate_to_admin(windows_terminal=False)
+    to_admin(windows_terminal=False)
 
     try:
         winlogon_pid = _get_pid("winlogon.exe")
@@ -275,7 +275,7 @@ def _get_service_process_pid(service_name: str) -> int:
         win32service.CloseServiceHandle(scm_handle)
 
 
-def elevate_to_trusted_installer() -> None:
+def to_trusted_installer() -> None:
     """
     Restart this script with TrustedInstaller rights, with the token of the TrustedInstaller service, and exit,
     unless it has them.
@@ -283,7 +283,7 @@ def elevate_to_trusted_installer() -> None:
     if is_trusted_installer():
         return
 
-    elevate_to_system()
+    to_system()
 
     try:
         trusted_installer_pid = _get_service_process_pid("TrustedInstaller")
